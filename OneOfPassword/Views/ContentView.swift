@@ -87,16 +87,17 @@ struct ContentView: View {
                 } content: {
                     VaultListView(
                         selectedItem: $selectedItem,
-                        onAddItem: {
-                            selectedItem = nil
-                            DispatchQueue.main.async { isEditing = true }
-                        },
+                        onAddItem: { startAddingItem() },
                         onDelete: { item in
                             if selectedItem?.id == item.id { selectedItem = nil }
                             vm.deleteItem(item)
                         }
                     )
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 308, max: 392)
+                    // 中间栏最小宽度：由「添加新条目」+ 间距 + 排序下拉的**实测固有宽度**定。
+                    // 实测（macOS 27，见 2026-11-30 记忆）：按钮 114pt、下拉 80pt、左右内边距 20pt
+                    // → 硬需求 214pt，加 8pt 弹簧余量约 222pt。取 240 留 ~18pt 富余，
+                    // 再窄就会把右侧排序挤到贴边。上下限不要随手动改窗口大小而漂。
+                    .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 440)
                 } detail: {
                     detailColumn
                 }
@@ -107,6 +108,8 @@ struct ContentView: View {
         // 宽度 1250 也让小屏机器无法缩到合适大小。1160×720 仍能容纳
         // 侧边栏(200) + 条目列表(200) + 详情(≥700) 三栏。
         .frame(minWidth: 1160, minHeight: 720)
+        // 窗口级开关：界面里所有「系统空白」（不含控件与滚动视图）都能按住拖动窗口
+        .background(WindowBackgroundMovable())
         .onChange(of: selectedSection) { _ in
             selectedItem = nil
             isEditing = false
@@ -201,6 +204,17 @@ struct ContentView: View {
             Text("选择条目查看详情")
                 .foregroundColor(.secondary)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 详情列这块空白面积最大，按住就能拖窗口
+        .windowDragArea()
+    }
+
+    /// 进入「新增条目」：先清空选中，再打开右侧编辑列。
+    /// 延后一拍是必须的 —— 同一个 runloop 里同时改 `selectedItem` 与 `isEditing`，
+    /// 详情列会先看到旧的选中项（`detailColumn` 的 if-else 顺序决定）。
+    private func startAddingItem() {
+        selectedItem = nil
+        DispatchQueue.main.async { isEditing = true }
     }
 
     // MARK: - 保险库锁定
@@ -389,6 +403,8 @@ private struct VaultLockedView: View {
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 整片空白可拖动窗口；「解锁保险库」按钮照旧可点
+        .windowDragBackground()
         .onAppear {
             // 推迟一拍再发起：视图刚上屏时窗口可能还不是 key window，
             // 这个时机调 LocalAuthentication 偶尔不弹窗（与截屏文本框抢第一响应者踩过的是同一类坑）。

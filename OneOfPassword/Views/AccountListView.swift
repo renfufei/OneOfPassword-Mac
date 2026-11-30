@@ -18,20 +18,24 @@ struct VaultListView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer().frame(height: 20)
+            // 顶部信息条。原来是 `Spacer().frame(height: 20)` —— 纯空白；
+            // 再叠上 52pt 的系统标题栏安全区，中间栏顶上会空掉 80pt，
+            // 在 1160 宽的窗口里就是一大条白条（用户反馈过）。
+            // 现在把它顶进安全区，画成这一栏自己的身份条：图标 + 名称 + 条目计数。
+            columnTitleBand
 
-            // 头部拆成两行：搜索（整行）+ 排序（右对齐）。
-            // 原因：侧边栏宽度只有 180~220pt，把排序下拉塞进搜索行会把输入框
-            // 挤到十几像素宽；而排序按钮本身也需要足够宽度才能显示当前排序名。
-            VStack(spacing: 6) {
+            // 头部两行：第一行「添加新条目 … 排序」，第二行搜索。
+            // 两块共用同一块底色，视觉上是一整块表头。
+            VStack(spacing: 0) {
+                headerRow
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+
                 searchRow
-                HStack {
-                    Spacer()
-                    sortDropdown
-                }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
             .background(Color(NSColor.controlBackgroundColor))
 
             Divider()
@@ -52,24 +56,97 @@ struct VaultListView: View {
                 list
             }
         }
+        // 整栏顶进标题栏安全区：这样信息条能占住那条 52pt 的空白，
+        // 下面的「添加新条目 / 排序」也就与侧边栏首行、详情列内容对齐了。
+        // 不这么做的话，安全区会把整栏往下推 52pt，顶上永远留一条白。
+        .ignoresSafeArea(edges: .top)
         .navigationTitle("保险库")
-        .toolbar { toolbarContent }
+        // 工具栏**刻意不在这里声明**：写在 NavigationSplitView 的中间列上时，
+        // macOS 26/27 会把项目渲染在该列的起始边缘（紧贴侧边栏），排不到窗口右端。
+        // 「添加新条目 + 排序」因此放在列内，用 `Spacer(minLength:)` 自适应撑开（见 headerRow）。
         .alert("提示", isPresented: $listVM.showingAlert) {
             Button("确定", role: .cancel) {}
         } message: { Text(listVM.alertMessage) }
     }
 
+    // MARK: - 顶部信息条
+
+    /// 高度 60 = 标题栏安全区 52 + 8 的呼吸位；整栏 `ignoresSafeArea(edges: .top)`
+    /// 之后这一条正好落进原来那块空白里，文字与红绿灯同一水平线。
+    ///
+    /// **不要改成 52**：实测高度恰好等于安全区时，SwiftUI 会把这一条整块跳过不绘制
+    /// （红底和文字都看不见，但布局仍然占位），60 就正常铺满。
+    /// 高度不参与下方内容的定位 —— 改大改小只影响这条留白本身，不会错位。
+    private var columnTitleBand: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "person.badge.key.fill")
+                .font(.system(size: 11, weight: .semibold))
+            Text("保险库")
+                .font(.system(size: 12, weight: .semibold))
+            Spacer(minLength: 8)
+            Text(countText)
+                .font(.system(size: 11))
+                .monospacedDigit()
+        }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 60)
+        // 这一条本来就是标题栏，按住能拖窗口
+        .windowDragArea()
+        .help("按住可拖动窗口")
+    }
+
+    private var countText: String {
+        let n = listVM.filteredItems.count
+        if !listVM.searchText.isEmpty { return "匹配 \(n) 项" }
+        return n == 0 ? "暂无条目" : "\(n) 个条目"
+    }
+
     // MARK: - 头部（搜索 / 排序）
 
+    /// 头部第一行：「添加新条目」贴左、排序下拉贴右，中间是**透明弹簧**。
+    ///
+    /// 为什么不用工具栏（2026-11-30 实测结论，别再试回去）：
+    /// 本应用是 `.windowStyle(.hiddenTitleBar)`，macOS 26/27 会把工具栏项集中排在
+    /// 侧边栏右侧，`.primaryAction` 不生效；唯一的绕法是挂到详情列 + 显式插
+    /// `ToolbarSpacer`，但那样按钮会飘到**详情列上方**、跟它控制的列表脱节，看着像布局坏了。
+    /// 现在改成在列内用 `Spacer` 撑开：位置永远跟着这一栏走，宽度自适应，跨版本稳定。
+    ///
+    /// 两个控件高度都是 28（`AppMetrics.ghostButtonHeight` / `dropdownHeight`），
+    /// 因此整行高度也是确定的 28，不会因为某台机器字体变大而错位。
+    private var headerRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                onAddItem()
+            } label: {
+                Label("添加新条目", systemImage: "plus")
+            }
+            .buttonStyle(.addAction())
+            .help("添加新条目（⌘N）")
+
+            // 透明弹簧：栏变宽它就变宽，栏变窄它先收缩到 minLength，
+            // 保证两个控件永远分居左右两端、且不会挤在一起。
+            Spacer(minLength: 8)
+
+            VaultSortDropdown(listVM: listVM)
+        }
+        .frame(height: AppMetrics.ghostButtonHeight)
+    }
+
     /// 搜索行：整行占满。固定 22pt 高，避免 TextField 高度随系统版本变化把头部撑高。
+    /// 布局按「图标在右、左侧竖线占位」：左边那根竖线当输入位（像光标），
+    /// 右端才是搜索图标 —— 有输入时清空按钮排在图标左边，不抢图标的位置。
     private var searchRow: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .foregroundColor(.secondary)
-                .font(.system(size: 13))
-            TextField("搜索…", text: $listVM.searchText)
+            // 左侧竖线：视觉上像输入光标，提示「从这里开始输入」
+            RoundedRectangle(cornerRadius: 0.5)
+                .fill(Color.secondary.opacity(0.28))
+                .frame(width: 1, height: 13)
+
+            TextField("搜索标题、用户名或网站…", text: $listVM.searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
+
             if !listVM.searchText.isEmpty {
                 Button { listVM.searchText = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -79,34 +156,13 @@ struct VaultListView: View {
                 .buttonStyle(.borderless)
                 .help("清空搜索")
             }
+
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(.secondary)
+                .font(.system(size: 13))
+                .help("搜索标题、用户名、网站")
         }
         .frame(height: 22)
-    }
-
-    /// 排序下拉：统一控件（固定 28pt 高 / 13pt 字 / 悬停高亮），
-    /// 并把**当前排序名**直接显示在按钮上。
-    /// 旧实现是一个裸的 borderless 图标菜单：看不出当前按什么排序，
-    /// 而且裸 `Menu` 的尺寸会跟随 macOS 版本变化（新系统的弹窗按钮更高更宽）。
-    private var sortDropdown: some View {
-        AppDropdown(
-            title: listVM.sortOrder.rawValue,
-            leading: .icon("arrow.up.arrow.down"),
-            items: SortOrder.allCases,
-            label: { $0.rawValue },
-            isCurrent: { listVM.sortOrder == $0 },
-            onPick: { listVM.sortOrder = $0 },
-            style: .light,
-            help: "排序：\(listVM.sortOrder.rawValue)（点击切换）"
-        )
-    }
-
-    // MARK: - 工具栏
-
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Button("+ 添加新条目") { onAddItem() }
-        }
     }
 
     // MARK: - 空状态
@@ -131,6 +187,8 @@ struct VaultListView: View {
             }
             .buttonStyle(.secondary())
         }
+        // 空状态整片空白，背景层可拖动窗口；中间两个按钮仍是正常点击
+        .windowDragBackground()
     }
 
     // MARK: - 列表
@@ -149,6 +207,30 @@ struct VaultListView: View {
                 )
             }
         }
+    }
+}
+
+// MARK: - 排序下拉（窗口级工具栏用）
+
+/// 排序下拉。抽成独立视图是为了让它能放在列表头部的任意位置（现在是第一行右端）。
+///
+/// 外观用面板内的 `.light` 样式：表头底色是 `controlBackgroundColor`，
+/// 灰底 + 细描边落在这块底色上恰好是「同族控件」的层次，
+/// 不会像放进玻璃标题栏那样显脏。
+struct VaultSortDropdown: View {
+    @ObservedObject var listVM: AccountListViewModel
+
+    var body: some View {
+        AppDropdown(
+            title: listVM.sortOrder.rawValue,
+            leading: .icon("arrow.up.arrow.down"),
+            items: SortOrder.allCases,
+            label: { $0.rawValue },
+            isCurrent: { listVM.sortOrder == $0 },
+            onPick: { listVM.sortOrder = $0 },
+            style: .light,
+            help: "排序：\(listVM.sortOrder.rawValue)（点击切换）"
+        )
     }
 }
 

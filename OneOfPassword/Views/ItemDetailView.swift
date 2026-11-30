@@ -30,6 +30,12 @@ struct ItemDetailView: View {
     // 自定义字段
     @State private var customFields: [CustomField] = []
     @State private var revealedFields: Set<UUID> = []
+    /// 打开编辑时的 concealed 字段明文快照（keychainId -> 值）。
+    /// 只用来判断「这次到底改没改」：没改就不写，省掉一次加密文件全量落盘。
+    @State private var originalConcealedFieldValues: [String: String] = [:]
+    /// 本次编辑里被删掉的 concealed 字段密文 id。**删除行时不立刻删密文**，
+    /// 只登记在这里，等保存时统一清理 —— 否则用户点「取消」，密文已经没了，数据就真丢了。
+    @State private var pendingRemovedFieldIds: Set<String> = []
 
     // 便签
     @State private var vaultNotes: [VaultNote] = []
@@ -46,11 +52,24 @@ struct ItemDetailView: View {
     @State private var showTOTPSecret = false
     @State private var totpSecretCopied = false
     @State private var showScanner = false
+    /// 用户是否在本次编辑里**主动**删掉了主验证器（点了垃圾桶）。
+    /// 只有它为 true，才允许「secret 为空 → 删除密文」。
+    /// 否则 secret 为空一律视为「读不出来」（机器密钥变化 / 解密失败），原样保留 ——
+    /// 不然保存一次就会把验证器连密文一起静默清掉，不可逆。
+    @State private var totpClearedByUser = false
 
     // 额外密码
     @State private var extraPasswords: [ExtraPassword] = []
     @State private var extraPasswordValues: [UUID: String] = [:]
     @State private var revealedPasswords: Set<UUID> = []
+    /// 打开编辑时的额外密码明文快照（行 id -> 值），用途同上。
+    @State private var originalExtraPasswordValues: [UUID: String] = [:]
+    /// 本次编辑里被删掉的额外密码密文 id，保存时才清理（取消编辑不丢数据）。
+    @State private var pendingRemovedPasswordIds: Set<String> = []
+
+    /// 待确认的行内删除。**有内容**的密码 / 验证器 / 字段不能一点垃圾桶就消失，
+    /// 先弹一次确认；空行（新建后什么都没填）直接删，不打扰。
+    @State private var pendingDeletion: DeletionRequest? = nil
 
     // 额外验证器
     @State private var extraTOTPs: [ExtraTOTP] = []
@@ -77,15 +96,23 @@ struct ItemDetailView: View {
             _category     = State(initialValue: item.category ?? nil)
             _password     = State(initialValue: vm.getPassword(for: item) ?? "")
             _vaultNotes   = State(initialValue: item.vaultNotes)
-            _customFields = State(initialValue: item.customFields.map { cf in
+            // concealed 字段：解密后填进编辑态，同时留一份明文快照 —— 保存时据此判断「改没改」，
+            // 没改就完全不碰密文（省一次加密文件全量落盘）。
+            var loadedFields: [CustomField] = []
+            var concealedSnapshot: [String: String] = [:]
+            for cf in item.customFields {
                 if cf.isConcealed, let kcId = cf.concealedKeychainId,
                    let val = try? KeychainService.shared.getCustomFieldValue(keychainId: kcId) {
-                    return CustomField(id: cf.id, label: cf.label, value: val,
-                                       isConcealed: true, concealedKeychainId: cf.concealedKeychainId,
-                                       rawType: cf.rawType)
+                    loadedFields.append(CustomField(id: cf.id, label: cf.label, value: val,
+                                                    isConcealed: true, concealedKeychainId: kcId,
+                                                    rawType: cf.rawType))
+                    concealedSnapshot[kcId] = val
+                } else {
+                    loadedFields.append(cf)
                 }
-                return cf
-            })
+            }
+            _customFields = State(initialValue: loadedFields)
+            _originalConcealedFieldValues = State(initialValue: concealedSnapshot)
             // TOTP（主）
             _totpIssuer       = State(initialValue: item.totpIssuer ?? "")
             _totpAccountName  = State(initialValue: item.totpAccountName)
@@ -105,6 +132,7 @@ struct ItemDetailView: View {
                 }
             }
             _extraPasswordValues = State(initialValue: pwValues)
+            _originalExtraPasswordValues = State(initialValue: pwValues)
             // 额外验证器
             _extraTOTPs = State(initialValue: item.extraTOTPs)
             var secrets: [UUID: String] = [:]
@@ -137,6 +165,11 @@ struct ItemDetailView: View {
         }
         .navigationTitle("编辑")
         .toolbar {
+            // 同 VaultPreviewView：`.hiddenTitleBar` 窗口在 macOS 26/27 上会把工具栏项
+            // 挤到侧边栏右侧，不插弹性空间的话「取消 / 保存」也会飘到中间栏上方。
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
             ToolbarItem(placement: .automatic) {
                 HStack(spacing: 12) {
                     Button("取消") {
@@ -197,6 +230,22 @@ struct ItemDetailView: View {
                 extraTOTPSecrets[updated.id] = secret
             }
         }
+        // 行内删除的二次确认（有内容的密码 / 验证器 / 字段）
+        .alert(pendingDeletion?.title ?? "",
+               isPresented: Binding(
+                    get: { pendingDeletion != nil },
+                    set: { if !$0 { pendingDeletion = nil } }
+               )) {
+            Button("删除", role: .destructive) {
+                // 先取出闭包再清 state：perform 里可能又会改 state，避免读到已清空的值
+                let action = pendingDeletion?.perform
+                pendingDeletion = nil
+                action?()
+            }
+            Button("取消", role: .cancel) { pendingDeletion = nil }
+        } message: {
+            Text(pendingDeletion?.message ?? "")
+        }
     }
 
     // MARK: - 密码字段区块
@@ -240,18 +289,29 @@ struct ItemDetailView: View {
                 }
                 .buttonStyle(.iconCircle(tint: .secondary, size: 26))
             }
-            ForEach($extraPasswords) { $ep in
+            // 这里**不能**写 `ForEach($extraPasswords)`：绑定式 ForEach 内部按「下标」持有
+            // 每行的绑定，行内按钮再删元素时，SwiftUI 更新过程中仍会用旧下标求值一次，
+            // 删掉最后一个（尤其原本只有 1 个）就必然越界 —— 表现就是点垃圾桶直接崩溃。
+            // 改成值遍历（id 稳定）+ 按 id 现查 Binding，删除后 get 返回空串，不会越界。
+            ForEach(extraPasswords) { ep in
                 let isRevealed = revealedPasswords.contains(ep.id)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text("密码备注")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("", text: $ep.label)
+                        TextField("", text: extraPasswordLabelBinding(id: ep.id))
                         Button(role: .destructive) {
-                            extraPasswords.removeAll { $0.id == ep.id }
-                            extraPasswordValues.removeValue(forKey: ep.id)
-                            revealedPasswords.remove(ep.id)
+                            // 有内容（填了密码或备注）才确认；刚加的空行直接删，不打扰
+                            let hasContent = !(extraPasswordValues[ep.id] ?? "").isEmpty || !ep.label.isEmpty
+                            if hasContent {
+                                requestDeletion(
+                                    title: "删除「\(ep.label.isEmpty ? "密码" : ep.label)」？",
+                                    message: "保存后这条密码会从加密库中移除。点「取消」只是放弃这次删除。"
+                                ) { removeExtraPassword(id: ep.id) }
+                            } else {
+                                removeExtraPassword(id: ep.id)
+                            }
                         } label: {
                             Image(systemName: "trash")
                         }
@@ -262,15 +322,9 @@ struct ItemDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                         if isRevealed {
-                            TextField("", text: Binding(
-                                get: { extraPasswordValues[ep.id] ?? "" },
-                                set: { extraPasswordValues[ep.id] = $0 }
-                            ))
+                            TextField("", text: extraPasswordValueBinding(id: ep.id))
                         } else {
-                            SecureField("", text: Binding(
-                                get: { extraPasswordValues[ep.id] ?? "" },
-                                set: { extraPasswordValues[ep.id] = $0 }
-                            ))
+                            SecureField("", text: extraPasswordValueBinding(id: ep.id))
                         }
                         Button {
                             if isRevealed { revealedPasswords.remove(ep.id) }
@@ -303,12 +357,19 @@ struct ItemDetailView: View {
                     issuer: totpIssuer.isEmpty ? nil : totpIssuer,
                     onEdit: { showEditPrimaryTOTP = true },
                     onDelete: {
-                        totpSecret = ""
-                        totpIssuer = ""
-                        totpAccountName = ""
-                        totpLabel = ""
-                        totpDigits = 6
-                        totpPeriod = 30
+                        requestDeletion(
+                            title: "删除这个验证器？",
+                            message: "保存后验证器密钥会从加密库中移除。点「取消」只是放弃这次删除。"
+                        ) {
+                            // 打标记：只有用户主动删，保存时才真的移除密文
+                            totpClearedByUser = true
+                            totpSecret = ""
+                            totpIssuer = ""
+                            totpAccountName = ""
+                            totpLabel = ""
+                            totpDigits = 6
+                            totpPeriod = 30
+                        }
                     }
                 )
             }
@@ -319,8 +380,13 @@ struct ItemDetailView: View {
                     issuer: extra.issuer,
                     onEdit: { editingExtraTOTP = extra },
                     onDelete: {
-                        extraTOTPs.removeAll { $0.id == extra.id }
-                        extraTOTPSecrets.removeValue(forKey: extra.id)
+                        requestDeletion(
+                            title: "删除验证器「\(extra.label.isEmpty ? extra.accountName : extra.label)」？",
+                            message: "保存后该验证器密钥会从加密库中移除。点「取消」只是放弃这次删除。"
+                        ) {
+                            extraTOTPs.removeAll { $0.id == extra.id }
+                            extraTOTPSecrets.removeValue(forKey: extra.id)
+                        }
                     }
                 )
             }
@@ -352,8 +418,9 @@ struct ItemDetailView: View {
         // 自定义字段
         if !customFields.isEmpty {
             Section {
-                ForEach(customFields.indices, id: \.self) { i in
-                    let cf = customFields[i]
+                // 同「额外密码」：不能用 `ForEach(customFields.indices, id: \.self)` ——
+                // 下标当 id，删掉一个之后剩余行的 id 全部错位、最后一行越界，删除按钮必崩。
+                ForEach(customFields) { cf in
                     let isSpecialType = cf.rawType != nil && cf.rawType != "string" && cf.rawType != "concealed"
                     HStack(spacing: 8) {
                         if isSpecialType {
@@ -367,15 +434,15 @@ struct ItemDetailView: View {
                                 .italic()
                             Spacer()
                         } else {
-                            TextField("标签", text: $customFields[i].label)
+                            TextField("标签", text: customFieldBinding(id: cf.id, keyPath: \.label))
                                 .frame(maxWidth: 120)
                             Divider()
                             if cf.isConcealed {
                                 let isRevealed = revealedFields.contains(cf.id)
                                 if isRevealed {
-                                    TextField("值", text: $customFields[i].value)
+                                    TextField("值", text: customFieldBinding(id: cf.id, keyPath: \.value))
                                 } else {
-                                    SecureField("值", text: $customFields[i].value)
+                                    SecureField("值", text: customFieldBinding(id: cf.id, keyPath: \.value))
                                 }
                                 Button {
                                     if isRevealed { revealedFields.remove(cf.id) }
@@ -385,11 +452,28 @@ struct ItemDetailView: View {
                                 }
                                 .buttonStyle(.iconCircle(tint: .secondary, size: 26))
                             } else {
-                                TextField("值", text: $customFields[i].value)
+                                TextField("值", text: customFieldBinding(id: cf.id, keyPath: \.value))
                             }
                         }
                         Button(role: .destructive) {
-                            customFields.remove(at: i)
+                            // 有内容才确认（含加密字段的明文值）；空行直接删
+                            let hasContent = !cf.value.isEmpty || !cf.label.isEmpty
+                            let removeField = {
+                                // 同额外密码：只登记待删密文，保存时才清理（取消编辑要能还原）
+                                if cf.isConcealed, let kcId = cf.concealedKeychainId {
+                                    pendingRemovedFieldIds.insert(kcId)
+                                }
+                                revealedFields.remove(cf.id)
+                                customFields.removeAll { $0.id == cf.id }
+                            }
+                            if hasContent {
+                                requestDeletion(
+                                    title: "删除字段「\(cf.label.isEmpty ? "未命名字段" : cf.label)」？",
+                                    message: "保存后该字段会从条目中移除，加密字段的内容也会从加密库中删除。点「取消」只是放弃这次删除。"
+                                ) { removeField() }
+                            } else {
+                                removeField()
+                            }
                         } label: {
                             Image(systemName: "trash")
                         }
@@ -555,6 +639,58 @@ struct ItemDetailView: View {
         }
     }
 
+    // MARK: - 行内删除确认
+
+    /// 先弹确认、再执行删除。空行（新建后什么都没填）不必走这里。
+    private func requestDeletion(title: String, message: String,
+                                 perform: @escaping () -> Void) {
+        pendingDeletion = DeletionRequest(title: title, message: message, perform: perform)
+    }
+
+    // MARK: - 额外密码 / 自定义字段的绑定
+
+    /// 一行一个 id，按 id 现查绑定 —— 绝不按下标索引。
+    /// 删除元素后 SwiftUI 仍可能对已消失的行求值一次；下标绑定会直接越界崩溃，
+    /// 这里查不到就返回空串，安全降级。
+    private func extraPasswordLabelBinding(id: UUID) -> Binding<String> {
+        Binding(
+            get: { extraPasswords.first(where: { $0.id == id })?.label ?? "" },
+            set: { newValue in
+                guard let i = extraPasswords.firstIndex(where: { $0.id == id }) else { return }
+                extraPasswords[i].label = newValue
+            }
+        )
+    }
+
+    private func extraPasswordValueBinding(id: UUID) -> Binding<String> {
+        Binding(
+            get: { extraPasswordValues[id] ?? "" },
+            set: { extraPasswordValues[id] = $0 }
+        )
+    }
+
+    private func removeExtraPassword(id: UUID) {
+        // 密文 id 只登记、**此刻不删密文**：等「保存」时才真正清理。
+        // 否则用户点了垃圾桶再点「取消」，密码已经不可逆地没了。
+        if let kcId = extraPasswords.first(where: { $0.id == id })?.keychainId {
+            pendingRemovedPasswordIds.insert(kcId)
+        }
+        extraPasswordValues.removeValue(forKey: id)
+        originalExtraPasswordValues.removeValue(forKey: id)
+        revealedPasswords.remove(id)
+        extraPasswords.removeAll { $0.id == id }
+    }
+
+    private func customFieldBinding(id: UUID, keyPath: WritableKeyPath<CustomField, String>) -> Binding<String> {
+        Binding(
+            get: { customFields.first(where: { $0.id == id })?[keyPath: keyPath] ?? "" },
+            set: { newValue in
+                guard let i = customFields.firstIndex(where: { $0.id == id }) else { return }
+                customFields[i][keyPath: keyPath] = newValue
+            }
+        )
+    }
+
     // MARK: - 导航标题 / 保存校验
 
     private var navigationTitle: String {
@@ -571,51 +707,68 @@ struct ItemDetailView: View {
     // MARK: - 保存
 
     private func saveItem() {
-        // --- 处理 custom fields (concealed) ---
+        // --- 处理自定义字段 (concealed) ---
+        // `set` 本身就是 update-or-insert，**不要先 delete 再 save**：
+        // 那既多一次加密文件全量落盘，又会在「写失败」时把原值弄丢。只有值真的变了才写。
         let savedFields: [CustomField] = customFields.map { cf in
-            if cf.isConcealed {
-                let kcId = cf.concealedKeychainId ?? UUID().uuidString
-                keychain.deleteCustomFieldValue(keychainId: kcId)
+            guard cf.isConcealed else { return cf }
+            let kcId = cf.concealedKeychainId ?? UUID().uuidString
+            if originalConcealedFieldValues[kcId] != cf.value {
                 keychain.saveCustomFieldValue(keychainId: kcId, value: cf.value)
-                return CustomField(id: cf.id, label: cf.label, value: "",
-                                   isConcealed: true, concealedKeychainId: kcId, rawType: cf.rawType)
             }
-            return cf
+            return CustomField(id: cf.id, label: cf.label, value: "",
+                               isConcealed: true, concealedKeychainId: kcId, rawType: cf.rawType)
         }
-        // 清理已删除的 concealed 字段
+        // 清理密文：两条路合并 —— 编辑中被删的行（pending，取消编辑时不生效）
+        // ∪ 原条目里有、保存结果里没有的（覆盖历史脏数据 / 导入残留）
+        var staleFieldIds = pendingRemovedFieldIds
         if let existing = item {
-            let newIds = Set(savedFields.compactMap { $0.concealedKeychainId })
+            let kept = Set(savedFields.compactMap { $0.concealedKeychainId })
             for old in existing.customFields where old.isConcealed {
-                if let kcId = old.concealedKeychainId, !newIds.contains(kcId) {
-                    keychain.deleteCustomFieldValue(keychainId: kcId)
+                if let kcId = old.concealedKeychainId, !kept.contains(kcId) {
+                    staleFieldIds.insert(kcId)
                 }
             }
         }
+        for kcId in staleFieldIds { keychain.deleteCustomFieldValue(keychainId: kcId) }
+        pendingRemovedFieldIds.removeAll()
 
         // --- 处理额外密码 ---
         let savedExtraPwds: [ExtraPassword] = extraPasswords.map { ep in
             let kcId = ep.keychainId
-            if let val = extraPasswordValues[ep.id], !val.isEmpty {
+            // 空值不写（保留原密文）；没改过也不写，少一次全量落盘
+            if let val = extraPasswordValues[ep.id], !val.isEmpty,
+               originalExtraPasswordValues[ep.id] != val {
                 try? keychain.savePassword(id: kcId, password: val)
             }
             return ExtraPassword(id: ep.id, label: ep.label, keychainId: kcId)
         }
-        // 清理已删除的额外密码
+        // 清理密文（规则同上）
+        var stalePasswordIds = pendingRemovedPasswordIds
         if let existing = item {
-            let newKcIds = Set(savedExtraPwds.map { $0.keychainId })
-            for old in existing.extraPasswords where !newKcIds.contains(old.keychainId) {
-                try? keychain.deletePassword(id: old.keychainId)
+            let kept = Set(savedExtraPwds.map(\.keychainId))
+            for old in existing.extraPasswords where !kept.contains(old.keychainId) {
+                stalePasswordIds.insert(old.keychainId)
             }
         }
+        for kcId in stalePasswordIds { try? keychain.deletePassword(id: kcId) }
+        pendingRemovedPasswordIds.removeAll()
 
         let sortedNotes = vaultNotes.filter { $0.isPinned } + vaultNotes.filter { !$0.isPinned }
 
         // --- TOTP keychainId ---
-        let hasTOTP = !totpSecret.isEmpty
+        // 三种情况必须分清（第 ② 种以前会把验证器静默清掉）：
+        //  ① secret 有值 → 正常保存 / 更新；
+        //  ② secret 为空 + 原条目本来有 TOTP + 用户没点垃圾桶 → **读不出来**，
+        //     原样保留：不写空串、不删密文、keychainId 也不置 nil；
+        //  ③ secret 为空 + 用户主动点了垃圾桶（或原本就没有）→ 视为移除，删密文。
+        let hadTOTP = item?.totpKeychainId != nil
+        let totpUnreadable = hadTOTP && totpSecret.isEmpty && !totpClearedByUser
+        let hasTOTP = !totpSecret.isEmpty || totpUnreadable
         let existingTotpId = item?.totpKeychainId
         let totpKeychainId: String? = hasTOTP ? (existingTotpId ?? UUID().uuidString) : nil
 
-        // 如果取消了 TOTP，删除旧的 TOTP secret
+        // 只有确实要移除时才删密文（读不出来不算移除）
         if !hasTOTP, let oldTotpId = item?.totpKeychainId {
             keychain.deleteTOTPSecret(id: oldTotpId)
         }
@@ -623,14 +776,24 @@ struct ItemDetailView: View {
         let cleanSecret = totpSecret.uppercased().replacingOccurrences(of: " ", with: "")
 
         // 保存额外验证器的 Keychain
+        // secret 为空不能一律当「用户删了」：既有行读不出来时 `extraTOTPSecrets` 里没有这个 id，
+        // 旧写法直接 compactMap 丢弃 → 保存一次就少一行，接着下面按 existing 差集把密文也删了。
         let savedExtras: [ExtraTOTP] = extraTOTPs.compactMap { extra in
-            guard let secret = extraTOTPSecrets[extra.id], !secret.isEmpty else { return nil }
-            let kcId = extra.keychainId.isEmpty ? UUID().uuidString : extra.keychainId
-            let cleanedSecret = secret.uppercased().replacingOccurrences(of: " ", with: "")
-            keychain.saveTOTPSecret(id: kcId, secret: cleanedSecret)
-            return ExtraTOTP(id: extra.id, label: extra.label, issuer: extra.issuer,
-                             accountName: extra.accountName, digits: extra.digits,
-                             period: extra.period, keychainId: kcId)
+            if let secret = extraTOTPSecrets[extra.id], !secret.isEmpty {
+                let kcId = extra.keychainId.isEmpty ? UUID().uuidString : extra.keychainId
+                let cleanedSecret = secret.uppercased().replacingOccurrences(of: " ", with: "")
+                keychain.saveTOTPSecret(id: kcId, secret: cleanedSecret)
+                return ExtraTOTP(id: extra.id, label: extra.label, issuer: extra.issuer,
+                                 accountName: extra.accountName, digits: extra.digits,
+                                 period: extra.period, keychainId: kcId)
+            }
+            // 既有行（原条目里按 keychainId 找得到）→ 读取失败，原样保留，密文不动
+            if let existing = item,
+               existing.extraTOTPs.contains(where: { $0.keychainId == extra.keychainId }) {
+                return extra
+            }
+            // 新增但没填 secret → 丢弃（本来也没写过密文）
+            return nil
         }
         // 清理已删除的额外验证器
         if let existing = item {
@@ -664,12 +827,28 @@ struct ItemDetailView: View {
             extraPasswords: itemType == .password ? savedExtraPwds : []
         )
 
-        let passwordToSave = itemType == .password ? password : nil
-        let totpSecretToSave = hasTOTP ? cleanSecret : nil
+        // 密码为空一律不写密文（传 nil = 不更新）：
+        // 新建条目就是「暂无密码」；编辑既有条目时的空值，大概率是解密失败或用户只来改备注。
+        // 用空串覆盖非空密文是不可逆的 —— 宁可保留原值。
+        let passwordToSave: String? = (itemType == .password && !password.isEmpty) ? password : nil
+        // 空 secret 一律不写（传 nil = 不更新）：totpUnreadable 时 hasTOTP 仍为 true，
+        // 但 cleanSecret 是空串 —— 写下去正好把原密文覆盖成空，等于白保护。
+        let totpSecretToSave: String? = cleanSecret.isEmpty ? nil : cleanSecret
 
         vm.saveItem(newItem, password: passwordToSave, totpSecret: totpSecretToSave)
         if let onSaved { onSaved(newItem) } else if let onDismiss { onDismiss() } else { dismiss() }
     }
+}
+
+// MARK: - 行内删除的确认请求
+
+/// 一次待确认的删除：把「文案」和「真正要执行的动作」一起塞进 @State，
+/// 视图只负责弹窗，各删除按钮只负责构造请求。
+private struct DeletionRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let perform: () -> Void
 }
 
 // MARK: - 便签编辑行（编辑表单内使用）

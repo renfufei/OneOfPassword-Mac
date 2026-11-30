@@ -59,6 +59,12 @@ struct VaultItemPreviewView: View {
         .copyBadgeOverlay()
         .navigationTitle(item.title)
         .toolbar {
+            // 本应用是 `.windowStyle(.hiddenTitleBar)`：macOS 26/27 会把工具栏项**全部**
+            // 挤在侧边栏右侧（`.primaryAction` 也不生效）。必须显式插弹性空间把
+            // 「收藏 / 编辑」推到窗口右端，否则它们会飘到中间栏上方，看着像布局坏了。
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
             ToolbarItem(placement: .automatic) {
                 HStack(spacing: 8) {
                     Button {
@@ -99,7 +105,8 @@ struct VaultItemPreviewView: View {
                 Spacer()
                 Button("提前刷新") { vm.advanceToNextPeriod() }
                     .font(.caption)
-                    .disabled(vm.remainingTime > 10 || vm.isAdvanced)
+                    // 失效前 6 秒才允许提前刷新（原来 10 秒）
+                    .disabled(vm.remainingTime > 6 || vm.isAdvanced)
             }
         }
     }
@@ -216,7 +223,8 @@ struct VaultItemPreviewView: View {
                 Spacer()
                 Button("提前刷新") { vm.advanceToNextPeriod() }
                     .font(.caption)
-                    .disabled(vm.remainingTime > 10 || vm.isAdvanced)
+                    // 失效前 6 秒才允许提前刷新（原来 10 秒）
+                    .disabled(vm.remainingTime > 6 || vm.isAdvanced)
             }
         }
     }

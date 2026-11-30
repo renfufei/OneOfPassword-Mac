@@ -14,6 +14,7 @@
 		0DA78B5FFDE0AE22B61C9231 /* NoteEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A52E47334DFCBDFF5D7FDDA7 /* NoteEditorView.swift */; };
 		127709CE7D2F7BC3BF928338 /* AnnotationToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17FA99878F35C2B84C0BFD52 /* AnnotationToolbar.swift */; };
 		137A823114348AD2AE3AF87D /* KeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67042E821D4BE20D5B2B2B86 /* KeychainService.swift */; };
+		176415D01B92030E37C0A901 /* WindowDragArea.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C2961DAC393CD5296183D34 /* WindowDragArea.swift */; };
 		1F2C9A51476B393A1371D8C9 /* DataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66294288F91117C078AC651E /* DataStore.swift */; };
 		243AFE4635C59A92ACF08C24 /* PermissionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486A61FE6CAE2850CB686857 /* PermissionViews.swift */; };
 		26E40079A0FDF58CAA94A554 /* RecordingAreaView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AAD22B556566FD80DB9B4BA /* RecordingAreaView.swift */; };
@@ -103,6 +104,7 @@
 		8716EC2CFC3A5BFD363C19CD /* ScreenshotOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotOverlayView.swift; sourceTree = "<group>"; };
 		8A152EC1474D8C2EF6606C31 /* LaunchAtLogin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchAtLogin.swift; sourceTree = "<group>"; };
 		8ED77E5926191ED9D14C10D9 /* NoteListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteListView.swift; sourceTree = "<group>"; };
+		9C2961DAC393CD5296183D34 /* WindowDragArea.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowDragArea.swift; sourceTree = "<group>"; };
 		9D7727AABA2FB86DC9213AC6 /* OneOfPasswordApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OneOfPasswordApp.swift; sourceTree = "<group>"; };
 		9F596C65B923B396579BFC8A /* ClipboardManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardManager.swift; sourceTree = "<group>"; };
 		A399421E1B680DA362242BB3 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -269,6 +271,7 @@
 				18FFB3B8E68A79F4CEC563B0 /* AboutSection.swift */,
 				4B1BCB6CE839D0B4006A349B /* AppControls.swift */,
 				38615C080E045A0BA09825C7 /* CopyButton.swift */,
+				9C2961DAC393CD5296183D34 /* WindowDragArea.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -399,6 +402,7 @@
 				FE5E3BF998AE4AD83CF7B396 /* TOTPGenerator.swift in Sources */,
 				C33DE6BDF8A2C6872A1063F7 /* VaultPreviewViews.swift in Sources */,
 				A301B48000D6BA7EFFA25D67 /* VaultStatistics.swift in Sources */,
+				176415D01B92030E37C0A901 /* WindowDragArea.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
